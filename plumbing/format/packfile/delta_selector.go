@@ -12,6 +12,11 @@ const (
 	// deltas based on deltas, how many steps we can do.
 	// 50 is the default value used in JGit
 	maxDepth = int64(50)
+
+	// bigFileThreshold is the size from which an object is never compared
+	// with others, because that needs several times its size in memory.
+	// Deltas that are already stored are still reused.
+	bigFileThreshold = int64(10 << 20)
 )
 
 // applyDelta is the set of object types that we should apply deltas
@@ -275,6 +280,10 @@ func (dw *DeltaSelector) walk(
 			continue
 		}
 
+		if target.Size() >= bigFileThreshold {
+			continue
+		}
+
 		// We only want to create deltas from specific types.
 		if !applyDelta[target.Type()] {
 			continue
@@ -286,6 +295,12 @@ func (dw *DeltaSelector) walk(
 			// Since objectsToPack is sorted by type and size, once we find
 			// a different type, we know we won't find more of them.
 			if base.Type() != target.Type() {
+				break
+			}
+
+			// Objects of a type are sorted from the largest, so the
+			// remaining ones are not smaller.
+			if base.Size() >= bigFileThreshold {
 				break
 			}
 

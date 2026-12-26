@@ -1,6 +1,7 @@
 package packfile
 
 import (
+	"math/rand/v2"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -239,4 +240,48 @@ func (s *DeltaSelectorSuite) TestObjectsToPack() {
 func (s *DeltaSelectorSuite) TestMaxDepth() {
 	dsl := s.ds.deltaSizeLimit(0, 0, int(maxDepth), true)
 	s.Equal(int64(0), dsl)
+}
+
+func (s *DeltaSelectorSuite) TestBigFileThreshold() {
+	content := func(size int64) []byte {
+		data := make([]byte, size)
+		_, _ = rand.NewChaCha8([32]byte{}).Read(data)
+		return data
+	}
+	// Each object is the start of the larger ones.
+	selectObjects := func(sizes ...int64) []*ObjectToPack {
+		hashes := make([]plumbing.Hash, 0, len(sizes))
+		for _, size := range sizes {
+			hash, err := s.store.SetEncodedObject(newObject(plumbing.BlobObject, content(size)))
+			s.Require().NoError(err)
+			hashes = append(hashes, hash)
+		}
+		objects, err := s.ds.ObjectsToPack(hashes, 10)
+		s.Require().NoError(err)
+		s.Require().Len(objects, len(sizes))
+		return objects
+	}
+
+	for _, object := range selectObjects(bigFileThreshold+1000, bigFileThreshold) {
+		s.False(object.IsDelta(), "two big objects")
+	}
+
+	objects := selectObjects(bigFileThreshold, bigFileThreshold-1)
+	s.False(objects[1].IsDelta(), "a small object against a big one")
+
+	objects = selectObjects(bigFileThreshold, bigFileThreshold-1, bigFileThreshold-1000)
+	s.False(objects[0].IsDelta())
+	s.False(objects[1].IsDelta())
+	s.True(objects[2].IsDelta(), "two small objects beside a big one")
+	s.Equal(objects[1], objects[2].Base)
+
+	// A delta that already exists is kept, whatever the size.
+	base := newObjectToPack(newObject(plumbing.BlobObject, content(bigFileThreshold+1000)))
+	target := newObject(plumbing.BlobObject, content(bigFileThreshold))
+	delta, err := GetDelta(base.Object, target)
+	s.Require().NoError(err)
+	reused := newDeltaObjectToPack(base, target, delta)
+	s.Require().NoError(s.ds.walk([]*ObjectToPack{base, reused}, 10))
+	s.True(reused.IsDelta())
+	s.Equal(base, reused.Base)
 }
