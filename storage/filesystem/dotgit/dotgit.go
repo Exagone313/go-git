@@ -57,6 +57,7 @@ const (
 	alternatesPath     = "alternates"
 
 	tmpPackedRefsPrefix = "._packed-refs"
+	tmpRefPrefix        = "._ref-"
 	packedRefsHeader    = "# pack-refs with: "
 
 	packPrefix = "pack-"
@@ -1490,21 +1491,21 @@ func (d *DotGit) readReferenceFrom(rd io.Reader, name string) (ref *plumbing.Ref
 	return plumbing.NewReferenceFromStrings(name, line), nil
 }
 
-// checkReferenceAndTruncate reads the reference from the given file, or the `pack-refs` file if
-// the file was empty. Then it checks that the old reference matches the stored reference and
-// truncates the file.
-func (d *DotGit) checkReferenceAndTruncate(f billy.File, old *plumbing.Reference) error {
+// checkReference checks that the stored reference matches the old one, if any.
+// It reads the loose file, or packed-refs when that file is nil or empty.
+func (d *DotGit) checkReference(loose billy.File, old *plumbing.Reference) error {
 	if old == nil {
 		return nil
 	}
 
-	ref, err := d.readReferenceFrom(f, old.Name().String())
+	var ref *plumbing.Reference
+	err := ErrEmptyRefFile
+	if loose != nil {
+		ref, err = d.readReferenceFrom(loose, old.Name().String())
+	}
 	if errors.Is(err, ErrEmptyRefFile) {
-		// This may happen if the reference is being read from a newly created file.
-		// In that case, try getting the reference from the packed refs file.
 		ref, err = d.packedRef(old.Name())
 	}
-
 	if err != nil {
 		return err
 	}
@@ -1512,11 +1513,7 @@ func (d *DotGit) checkReferenceAndTruncate(f billy.File, old *plumbing.Reference
 	if ref.Hash() != old.Hash() {
 		return storage.ErrReferenceHasChanged
 	}
-	_, err = f.Seek(0, io.SeekStart)
-	if err != nil {
-		return err
-	}
-	return f.Truncate(0)
+	return nil
 }
 
 // SetRef stores a reference, optionally checking that old matches the current value.
